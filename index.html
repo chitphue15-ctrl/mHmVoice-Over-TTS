@@ -1,0 +1,418 @@
+<!doctype html>
+<html lang="my">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>mHmVoice Over TTS</title>
+<style>
+:root{--bg:#eef3f1;--card:#fff;--ink:#12302b;--mut:#5b716c;--line:#cfddd8;--go:#0b7a66;--m:#2563a8;--f:#b0306a;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1d1a;--card:#182a26;--ink:#e6f2ee;--mut:#93aaa4;--line:#2c433e;--go:#19a58a;--m:#6eaaf0;--f:#f17fb0;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.8 "Noto Sans Myanmar",Padauk,system-ui,sans-serif}
+main{max-width:640px;margin:auto;padding:16px}
+h1{font-size:24px;margin:4px 0 12px;border-bottom:4px solid var(--go)}
+section,details{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:12px}
+h2{font-size:16px;margin:0 0 8px}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px;width:100%;margin:4px 0}
+button{background:var(--go);border-color:var(--go);color:#fff;font-weight:700}
+button:disabled{opacity:.4}
+video,audio{width:100%;max-height:260px}
+.row{border-left:5px solid var(--m);padding-left:10px;margin:14px 0}
+.row.female{border-color:var(--f)}
+.meta{display:flex;gap:8px;align-items:center;color:var(--mut);font-size:13px}
+.meta select{width:auto;margin-left:auto}
+.src{color:var(--mut)}
+#list{max-height:60vh;overflow-y:auto;overscroll-behavior:contain;padding-right:6px}
+.jump{display:flex;gap:8px}
+progress{width:100%;height:14px;accent-color:var(--go)}
+</style>
+</head>
+<body>
+<main>
+<h1>mHmVoice Over TTS</h1>
+
+<details id="keys" open>
+<summary>API Key ထည့်ရန် (တစ်ခါပဲ)</summary>
+<input id="gkey" type="password" placeholder="Gemini API Key (script + ဘာသာပြန်)">
+<input id="akey" type="password" placeholder="Azure Speech Key">
+<input id="region" placeholder="Azure Region (ဥပမာ southeastasia)">
+</details>
+
+<section>
+<h2>၁။ Video တင်ပါ</h2>
+<input id="title" maxlength="60" placeholder="Title (save မယ့် ဖိုင်နာမည်) ဥပမာ Office Drama Ep1">
+<input id="file" type="file" accept="video/*" autocomplete="off">
+<video id="video" controls playsinline hidden></video>
+<label><input id="fast" type="checkbox" style="width:auto"> အမြန်စနစ် (Lite model၊ ဘာသာပြန် အနည်းငယ် အားနည်းနိုင်)</label>
+<label><input id="check" type="checkbox" style="width:auto" checked> Double check (ကျန်ခဲ့တဲ့ စကား ပြန်ရှာဖြည့်; quota ၂ ဆကုန်)</label>
+<button id="make" disabled>Script ထုတ်ပြီး မြန်မာပြန်မယ်</button>
+<div id="bar1" role="status" hidden><progress max="1"></progress><div></div></div>
+</section>
+
+<section>
+<h2>၂။ Script စစ်ပြီး ပြင်ပါ</h2>
+<div id="list" class="src">Video တင်ပြီး Script ထုတ်ပါ။</div>
+<div class="jump"><button id="top">▲ အပေါ်ဆုံး</button><button id="bottom">▼ အောက်ဆုံး</button></div>
+<button id="review" disabled>ဇာတ်လမ်းသုံးသပ်ပြီး ကျား/မ အသုံး ပြန်စစ်မယ်</button>
+<button id="keep">Script သိမ်းမယ် (.json)</button>
+<label>သိမ်းထားတဲ့ Script ပြန်ဖွင့်ရန်<input id="load" type="file" accept=".json"></label>
+<button id="srt" disabled>မြန်မာ .srt Save (စာရှည် ပိုင်းပြီး)</button>
+<label>ရှိပြီးသား .srt ကို ပိုင်းရန် (quota မကုန်)<input id="old" type="file" accept=".srt"></label>
+<div id="bar2" role="status" hidden><progress max="1"></progress><div></div></div>
+</section>
+
+<section>
+<h2>၃။ မြန်မာအသံ ထုတ်ပါ</h2>
+<label>အသံစတိုင်<select id="style">
+<option value="neutral">Neutral (ပုံမှန်)</option>
+<option value="dramatic">Dramatic (ဇာတ်ဆန်ဆန်)</option>
+<option value="energetic">Energetic (တက်ကြွ)</option>
+<option value="cheerful">Cheerful (ပျော်ရွှင်)</option>
+<option value="calm">Calm (အေးဆေး)</option>
+<option value="sad">Sad (ဝမ်းနည်း)</option>
+</select></label>
+<button id="tts" disabled>Azure TTS နဲ့ အသံထုတ်မယ်</button>
+<audio id="audio" controls hidden></audio>
+<button id="save" disabled>Audio (.wav) Save</button>
+<div id="bar3" role="status" hidden><progress max="1"></progress><div></div></div>
+</section>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const CHUNK=120, RATE=24000, VOICE={male:'my-MM-ThihaNeural',female:'my-MM-NilarNeural'};
+const done=new Map(), drafts=new Map();
+let file, lines=[], wav, busy=false;
+let cur=1, msg='', t0=0, timer;
+function paint(){$('bar'+cur).querySelector('div').textContent=msg+(timer?` (${Math.round((Date.now()-t0)/1000)} စက္ကန့်)`:'')}
+function say(t,v,n){
+  if(n)cur=n; msg=t; const b=$('bar'+cur), p=b.querySelector('progress'); b.hidden=false;
+  if(v===null)p.removeAttribute('value'); else if(v!==undefined)p.value=v;
+  paint();
+}
+function stop(){clearInterval(timer);timer=0;paint()}
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+
+for(const id of ['gkey','akey','region']){
+  try{$(id).value=localStorage.getItem('mhm_'+id)||''}catch(e){}
+  $(id).onchange=()=>{try{localStorage.setItem('mhm_'+id,$(id).value.trim())}catch(e){}};
+}
+try{if($('gkey').value&&$('akey').value)$('keys').open=false}catch(e){}
+
+function pick(){
+  const f=$('file').files[0]; if(!f||f===file||busy)return;
+  file=f; lines=[]; done.clear(); drafts.clear(); render(); resetAudio(); $('make').disabled=false;
+  $('bar2').hidden=$('bar3').hidden=true;
+  say('Video ဖွင့်နေပါတယ်...',null,1);
+  $('video').onloadedmetadata=()=>say(`Video ရပါပြီ (${Math.round($('video').duration)} စက္ကန့်)။ ခလုတ်ကို နှိပ်ပါ`,1,1);
+  $('video').onerror=()=>say('Video ကို ဖွင့်ပြလို့ မရပါ။ Script ထုတ်ကြည့်နိုင်ပါတယ်',0,1);
+  $('video').src=URL.createObjectURL(f); $('video').hidden=false;
+}
+$('file').onchange=pick;
+pick();
+
+function resetAudio(){wav=null;$('audio').hidden=true;$('audio').removeAttribute('src');$('save').disabled=true}
+
+async function run(n,fn){
+  if(busy)return; busy=true;
+  t0=Date.now(); say('စတင်နေပါတယ်...',null,n); timer=setInterval(paint,1000);
+  const ids=['review','make','tts','srt','file','style'];
+  ids.forEach(i=>$(i).disabled=true);
+  try{await fn();$('bar'+n).querySelector('progress').value=1}
+  catch(e){say('မအောင်မြင်ပါ: '+e.message,0)}
+  stop();
+  busy=false; $('file').disabled=$('style').disabled=false; $('make').disabled=!file;
+  $('tts').disabled=$('srt').disabled=$('review').disabled=!lines.length;
+}
+
+async function api(url,opt,rotate){
+  for(let i=0;;i++){
+    let r;
+    try{r=await fetch(url,{...opt,signal:AbortSignal.timeout(180000)})}
+    catch(e){
+      if(i<3){say('Internet ပြတ်သွားလို့ ပြန်ပို့နေပါတယ်...');await wait(4000);continue}
+      throw new Error('Server ကို ချိတ်မရပါ ('+new URL(url).host+')။ Internet/VPN စစ်ပြီး ခလုတ်ကို ပြန်နှိပ်ပါ');
+    }
+    if(r.ok)return r;
+    if(rotate&&(r.status===429||r.status>=500))throw new Error(r.status+' quota/busy');
+    if((r.status===429||r.status>=500)&&i<6){say('Server စောင့်နေပါတယ်...');await wait(20000);continue}
+    throw new Error(r.status+' '+(await r.text()).slice(0,200)+(r.status===401?' (Key/Region စစ်ပါ)':''));
+  }
+}
+
+async function findModel(key){
+  const j=await (await api('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200',{headers:{'x-goog-api-key':key}})).json();
+  const names=(j.models||[]).filter(m=>(m.supportedGenerationMethods||m.supportedActions||['generateContent']).includes('generateContent')).map(m=>m.name)
+    .filter(n=>/gemini-[\d.]+-flash/.test(n)&&!/image|tts|live|audio/.test(n));
+  const ver=n=>parseFloat(n.match(/gemini-([\d.]+)/)[1]);
+  const lite=$('fast').checked?-1:1;
+  names.sort((a,b)=>lite*(/lite/.test(a)-/lite/.test(b))||/preview|exp/.test(a)-/preview|exp/.test(b)||ver(b)-ver(a)||a.length-b.length);
+  if(!names[0])throw new Error('Gemini model မတွေ့ပါ');
+  return names;
+}
+
+function wavBlob(pcm,rate){
+  const h=new DataView(new ArrayBuffer(44));
+  const s=(o,t)=>[...t].forEach((c,i)=>h.setUint8(o+i,c.charCodeAt(0)));
+  s(0,'RIFF');h.setUint32(4,36+pcm.length*2,true);s(8,'WAVEfmt ');
+  h.setUint32(16,16,true);h.setUint16(20,1,true);h.setUint16(22,1,true);
+  h.setUint32(24,rate,true);h.setUint32(28,rate*2,true);h.setUint16(32,2,true);h.setUint16(34,16,true);
+  s(36,'data');h.setUint32(40,pcm.length*2,true);
+  return new Blob([h,pcm],{type:'audio/wav'});
+}
+
+const base64=blob=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result.split(',')[1]);f.readAsDataURL(blob)});
+
+$('make').onclick=()=>run(1,async()=>{
+  const key=$('gkey').value.trim(); if(!key)throw new Error('Gemini API Key ထည့်ပါ');
+  say('Video ထဲက အသံကို ယူနေပါတယ်...');
+  let buf;
+  try{buf=await new OfflineAudioContext(1,1,16000).decodeAudioData(await file.arrayBuffer())}
+  catch(e){throw new Error('ဒီ video ရဲ့ အသံကို ဖတ်မရပါ။ MP4 (AAC) နဲ့ စမ်းပါ')}
+  const models=await findModel(key), data=buf.getChannelData(0);
+  const total=Math.max(1,Math.ceil((buf.duration-1)/CHUNK));
+  const progress=()=>say(`Audio ရပါပြီ။ ဘာသာပြန်ပြီး ${done.size}/${total} ပိုင်း`,done.size/total);
+  const collect=()=>{lines=[...done.values()].flat().sort((a,b)=>a.start-b.start);lines.duration=buf.duration;render()};
+  async function chunk(c){
+    const out=[];
+    const part=data.subarray(c*CHUNK*16000,(c+1)*CHUNK*16000);
+    const pcm=Int16Array.from(part,v=>Math.max(-1,Math.min(1,v))*32767);
+    const prompt=`Listen very carefully to the whole clip before answering. Analyze who is speaking, the context, tone and intent, and tell male and female characters apart by voice; start a new line whenever the speaker changes. Each Burmese line must be short enough to say naturally within its own start-end time, keeping the complete original meaning: do not summarize or omit information; use natural spoken wording that matches what the character says and roughly how long they speak. Do not invent speech. Transcribe ALL speech in this audio from start to end (${(part.length/16000).toFixed(1)} seconds). Split into short subtitle lines. For each line give start and end as strings in "MM:SS.mmm" format measured from the beginning of this clip (for example 65.5 seconds is "01:05.500"; end must be after start), speaker label, gender (male or female, judged by voice), original text, and "my": a Burmese translation using natural, concise spoken words that keep the full meaning. Burmese particles must match the speaker's gender (male: ဗျ/ခင်ဗျာ/ကျွန်တော်, female: ရှင့်/ရှင်/ကျွန်မ) only where needed. No speech means an empty array.`;
+    const T={type:'STRING'},N={type:'NUMBER'};
+    const audio={inline_data:{mime_type:'audio/wav',data:await base64(wavBlob(pcm,16000))}};
+    const ask=async prompt=>{
+    const body={contents:[{parts:[audio,{text:prompt}]}],
+      generationConfig:{responseMimeType:'application/json',responseSchema:{type:'ARRAY',items:{type:'OBJECT',
+        properties:{start:T,end:T,speaker:T,gender:{type:'STRING',enum:['male','female']},text:T,my:T},
+        required:['start','end','speaker','gender','text','my']}}}};
+    let r, err;
+    for(let round=0;round<3&&!r;round++){
+      if(round){say('Gemini quota ခဏပြည့်နေလို့ စက္ကန့် ၃၀ စောင့်ပါမယ်...');await wait(30000)}
+      for(const m of models.slice(0,4)){
+        try{r=await api(`https://generativelanguage.googleapis.com/v1beta/${m}:generateContent`,{method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(body)},true);break}
+        catch(e){err=e;if(!/^(404|429|5)/.test(e.message))throw e}
+      }
+    }
+    if(!r)throw err.message.startsWith('429')?new Error('Gemini free quota ပြည့်သွားပါပြီ။ ခဏနေ (သို့) မနက်ဖြန် ပြန်စမ်းပါ'):err;
+    const j=await r.json();
+    const text=(j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join('');
+    if(!text)throw new Error('Gemini က အဖြေမပေးပါ');
+    const len=part.length/16000, num=v=>Math.max(0,Math.min(len,secs(String(v))||0));
+    const got=JSON.parse(text).map(l=>({...l,start:num(l.start),end:num(l.end)})).sort((x,y)=>x.start-y.start);
+    // အချိန်ချွတ်ယွင်းနေတဲ့ (သုည/ထပ်နေ) စာကြောင်းများကို ပြင်
+    got.forEach((l,i)=>{
+      const prev=got[i-1];
+      if(prev&&l.start-prev.start<.3&&prev.end<len)l.start=Math.max(l.start,prev.end);
+      if(l.end-l.start<.3)l.end=Math.min(len,l.start+Math.max(1,[...l.my].length/12));
+    });
+    return got;
+    };
+    let found=drafts.get(c);
+    if(!found){found=await ask(prompt);drafts.set(c,found)}
+    if($('check').checked){
+      say(`Double check: ${c+1} ပိုင်းကို ပြန်နားထောင်နေပါတယ်...`);
+      const fixed=await ask(`${prompt}\n\nDouble check the sound of each character against the draft below. Listen again from the first second to the last, especially in the gaps between draft lines. Add every missing spoken part (quiet, short, overlapping or off-screen speech too), repair wrong text, timing, gender and translation, and make sure no line has an empty "my". Return the COMPLETE corrected list, not only the changes.\nDraft: ${JSON.stringify(found.map(l=>({...l,start:stamp(l.start).slice(3).replace(',','.'),end:stamp(l.end).slice(3).replace(',','.')})))}`);
+      // စစ်ဆေးချက်မှာ ပျောက်သွားတဲ့ မူလစာကြောင်းကို ပြန်ထည့်
+      const key=t=>t.toLowerCase().replace(/[\s\p{P}]/gu,'');
+      const lost=found.filter(o=>!fixed.some(n=>key(n.text)===key(o.text)||Math.min(o.end,n.end)-Math.max(o.start,n.start)>0||Math.abs(o.start-n.start)<.5));
+      found=[...fixed,...lost];
+    }
+    for(const l of found)out.push({...l,start:c*CHUNK+l.start,end:c*CHUNK+l.end});
+    done.set(c,out); collect(); progress();
+  }
+  resetAudio(); progress();
+  let next=0, failed;
+  await Promise.all([0,1].map(async()=>{
+    while(next<total&&!failed){const c=next++; if(!done.has(c))try{await chunk(c)}catch(e){failed=e}}
+  }));
+  collect();
+  if(failed)throw new Error(`${failed.message} — ${done.size}/${total} ပိုင်း ရထားပါတယ်။ ခလုတ်ပြန်နှိပ်ရင် ကျန်တာပဲ ဆက်လုပ်ပါမယ်`);
+  let note='';
+  if(lines.length)try{await review()}catch(e){note='။ ကျား/မ ပြန်စစ်တာ မပြီးပါ၊ ခလုတ်နဲ့ ထပ်စစ်ပါ'}
+  cur=1;
+  const gaps=[];let last=0;
+  for(const l of [...lines,{start:buf.duration,end:buf.duration}]){if(l.start-last>8)gaps.push(stamp(last).slice(3,8)+'–'+stamp(l.start).slice(3,8));last=Math.max(last,l.end)}
+  say((lines.length?`ပြီးပါပြီ။ စာကြောင်း ${lines.length} ကြောင်း`:'စကားပြောသံ မတွေ့ပါ')+note+(gaps.length?`။ စာမရှိတဲ့ အချိန်တွေကို စစ်ပါ: ${gaps.join(', ')}`:''));
+});
+
+// script တစ်ခုလုံးကို တစ်ခါတည်းဖတ်ပြီး ကျား/မ အသုံးအနှုန်း ပြန်စစ်
+async function review(){
+  const key=$('gkey').value.trim(); if(!key)throw new Error('Gemini API Key ထည့်ပါ');
+  const models=(await findModel(key)).sort((a,b)=>/lite/.test(a)-/lite/.test(b));
+  say('ဇာတ်လမ်းတစ်ခုလုံးကို သုံးသပ်နေပါတယ်...',null);
+  const rows=lines.map((l,i)=>({i,time:Math.round(l.start),gender:l.gender,locked:!!l.locked,text:l.text,my:l.my}));
+  const task=`This is the complete subtitle script of one video, in order. First read ALL of it and work out the story: who the characters are, each one's gender, age, relationships, and who is speaking to whom in every scene (use names, forms of address, questions and replies). Speaker gender labels may be wrong; correct them, but never change the gender of a line with "locked": true. Then fix every Burmese line so that the pronouns and particles match the SPEAKER (male: ကျွန်တော်, ခင်ဗျာ, ဗျ; female: ကျွန်မ, ရှင်, ရှင့်) and the listener and relationship (e.g. parent and child, master and pupil). Keep the full meaning and consistent names; do not shorten. Return only the lines you changed, with the same i.\n${JSON.stringify(rows)}`;
+  const body={contents:[{parts:[{text:task}]}],generationConfig:{responseMimeType:'application/json',responseSchema:{type:'ARRAY',items:{type:'OBJECT',
+    properties:{i:{type:'INTEGER'},gender:{type:'STRING',enum:['male','female']},my:{type:'STRING'}},required:['i','gender','my']}}}};
+  let r,err;
+  for(const m of models.slice(0,4)){
+    try{r=await api(`https://generativelanguage.googleapis.com/v1beta/${m}:generateContent`,{method:'POST',headers:{'x-goog-api-key':key,'Content-Type':'application/json'},body:JSON.stringify(body)},true);break}
+    catch(e){err=e;if(!/^(404|429|5)/.test(e.message))throw e}
+  }
+  if(!r)throw err;
+  const j=await r.json();
+  let n=0;
+  for(const x of JSON.parse((j.candidates?.[0]?.content?.parts||[]).map(p=>p.text||'').join(''))){
+    const l=lines[x.i]; if(!l||!x.my?.trim())continue;
+    if(!l.locked)l.gender=x.gender;
+    l.my=x.my.trim(); n++;
+  }
+  resetAudio(); render(); return n;
+}
+$('review').onclick=()=>run(2,async()=>say(`စစ်ပြီးပါပြီ။ စာကြောင်း ${await review()} ကြောင်း ပြင်လိုက်ပါတယ်`));
+
+const stamp=s=>{const ms=Math.round(s*1000),p=(n,w=2)=>String(n).padStart(w,'0');
+  return `${p(Math.floor(ms/3600000))}:${p(Math.floor(ms/60000)%60)}:${p(Math.floor(ms/1000)%60)},${p(ms%1000,3)}`};
+
+function render(){
+  const list=$('list'), pos=list.scrollTop; list.textContent=lines.length?'':'Video တင်ပြီး Script ထုတ်ပါ။';
+  $('tts').disabled=$('srt').disabled=$('review').disabled=!lines.length;
+  lines.forEach(l=>{
+    const d=document.createElement('div'); d.className='row '+l.gender;
+    d.innerHTML='<div class="meta"><span></span><select><option value="male">ကျား</option><option value="female">မ</option></select></div><div class="src"></div><textarea rows="2"></textarea>';
+    d.querySelector('span').textContent=`${stamp(l.start)} – ${stamp(l.end)} · ${l.speaker}`;
+    d.querySelector('.src').textContent=l.text;
+    const sel=d.querySelector('select'), ta=d.querySelector('textarea');
+    sel.value=l.gender; ta.value=l.my;
+    sel.onchange=()=>{l.gender=sel.value;l.locked=true;d.className='row '+l.gender;resetAudio()};
+    ta.oninput=()=>{l.my=ta.value;resetAudio()};
+    d.querySelector('span').onclick=()=>{$('video').currentTime=l.start;$('video').play()};
+    const pv=document.createElement('div'); pv.className='src';
+    const show=()=>{const c=split(l.my);pv.textContent=c.length>1?'SRT မှာ '+c.length+' ပိုင်း ▸ '+c.join('  |  '):''};
+    ta.addEventListener('input',show); show(); d.append(pv);
+    list.append(d);
+  });
+  list.scrollTop=pos;
+}
+
+function download(blob,ext){
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  const name=$('title').value.trim().replace(/[\\/:*?"<>|]+/g,'-')||(file?.name||'script').replace(/\.\w+$/,'');
+  a.download=name+'_mm.'+ext; a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+}
+
+$('top').onclick=()=>$('list').scrollTo({top:0,behavior:'smooth'});
+$('bottom').onclick=()=>$('list').scrollTo({top:$('list').scrollHeight,behavior:'smooth'});
+// Caption တစ်ခုလျှင် စာလုံး ၃၅ ခန့်
+const MAX=35, seg=new Intl.Segmenter('my',{granularity:'word'});
+function split(text){
+  const out=[]; let cur='';
+  // စကားစုနေရာ (space, ၊ ။) မှာ အရင်ခွဲ၊ ရှည်လွန်းမှ စကားလုံးခွဲ
+  const tokens=text.trim().split(/(?<=[\s၊။])/).flatMap(t=>[...t].length>MAX?[...seg.segment(t)].map(x=>x.segment):[t]);
+  for(const segment of tokens){
+    if(cur&&[...cur+segment].length>MAX&&!/^[။၊,.!?\s]+$/.test(segment)){out.push(cur.trim());cur=''}
+    cur+=segment;
+    if(/[။!?]\s*$/.test(segment)||(/[၊,]\s*$/.test(segment)&&[...cur].length>MAX/2)){out.push(cur.trim());cur=''}
+  }
+  if(cur.trim())out.push(cur.trim());
+  return out.filter(Boolean);
+}
+function cues(list){
+  return list.flatMap(l=>{
+    const parts=split(l.my), total=parts.reduce((n,p)=>n+[...p].length,0); let t=l.start;
+    return parts.map(my=>{const start=t; t+=(l.end-l.start)*[...my].length/total; return{start,end:t,my}});
+  });
+}
+const secs=t=>t.trim().replace(',','.').split(':').reduce((n,v)=>n*60+Number(v),0);
+function resplit(text){
+  const list=text.replace(/\ufeff|\r/g,'').split(/\n\s*\n/).flatMap(block=>{
+    const rows=block.split('\n'), i=rows.findIndex(r=>r.includes('-->'));
+    if(i<0)return[];
+    const [start,end]=rows[i].split('-->').map(secs);
+    return[{start,end,my:rows.slice(i+1).join(' ')}];
+  });
+  return srtText(list);
+}
+const srtText=list=>cues(list).map((l,i)=>`${i+1}\n${stamp(l.start)} --> ${stamp(l.end)}\n${l.my}\n`).join('\n');
+$('old').onchange=async()=>{
+  const f=$('old').files[0]; if(!f)return;
+  const out=resplit(await f.text());
+  if(!out)return say('ဒီ .srt ကို ဖတ်မရပါ',0,2);
+  const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['\ufeff'+out],{type:'application/x-subrip'}));
+  a.download=f.name.replace(/\.srt$/i,'')+'_split.srt'; a.click();
+  say('ပိုင်းပြီးသား .srt ကို Download လုပ်နေပါပြီ',1,2);
+};
+$('keep').onclick=()=>{
+  if(!lines.length)return say('သိမ်းစရာ script မရှိသေးပါ',0,2);
+  say('Script ကို Download လုပ်နေပါပြီ',1,2);
+  download(new Blob([JSON.stringify({duration:lines.duration,lines})],{type:'application/json'}),'json');
+};
+$('load').onchange=async()=>{
+  const f=$('load').files[0]; if(!f||busy)return;
+  try{const j=JSON.parse(await f.text()); if(!j.lines?.length||!j.duration)throw 0;
+    lines=j.lines; lines.duration=j.duration; resetAudio(); render(); say(`Script ပြန်ဖွင့်ပြီးပါပြီ (${lines.length} ကြောင်း)`,1,2)}
+  catch(e){say('ဒီဖိုင်ကို ဖတ်မရပါ',0,2)}
+};
+$('srt').onclick=()=>{say('.srt ကို Download လုပ်နေပါပြီ',1,2);download(new Blob(['\ufeff'+srtText(lines)],{type:'application/x-subrip'}),'srt')};
+
+// [rate, pitch %, volume %]
+const STYLE={neutral:[1,0,0],dramatic:[.9,-6,15],energetic:[1.15,8,15],cheerful:[1.06,12,5],calm:[.92,-3,-8],sad:[.85,-10,-12]};
+$('style').onchange=resetAudio;
+const sign=n=>(n<0?'':'+')+n+'%';
+const clipsCache=new Map(); let useSdk=false, sdkLoad;
+const SDK_URL='https://cdn.jsdelivr.net/npm/microsoft-cognitiveservices-speech-sdk@1.40.0/distrib/browser/microsoft.cognitiveservices.speech.sdk.bundle-min.js';
+// အရန်နည်းလမ်း: Azure Speech SDK (WebSocket)
+async function sdkSpeak(ssml,key,region){
+  sdkLoad=sdkLoad||new Promise((ok,no)=>{const e=document.createElement('script');e.src=SDK_URL;e.onload=ok;
+    e.onerror=()=>{sdkLoad=null;e.remove();no(new Error('Azure SDK ကို download မရပါ။ Internet စစ်ပါ'))};document.head.append(e)});
+  await sdkLoad;
+  const sdk=window.SpeechSDK, cfg=sdk.SpeechConfig.fromSubscription(key,region);
+  cfg.speechSynthesisOutputFormat=sdk.SpeechSynthesisOutputFormat.Riff24Khz16BitMonoPcm;
+  const synth=new sdk.SpeechSynthesizer(cfg,null);
+  return new Promise((ok,no)=>{
+    const timer=setTimeout(()=>end(no,new Error('Azure က အချိန်ကြာလွန်းပါတယ်')),60000);
+    const end=(f,v)=>{clearTimeout(timer);synth.close();f(v)};
+    synth.speakSsmlAsync(ssml,r=>r.reason===sdk.ResultReason.SynthesizingAudioCompleted?end(ok,r.audioData)
+      :end(no,new Error('Azure Key/Region စစ်ပါ: '+r.errorDetails)),e=>end(no,new Error('Azure: '+e)));
+  });
+}
+async function speak(l,speed){
+  const [,pitch,vol]=STYLE[$('style').value];
+  const key=$('akey').value.trim(), region=$('region').value.trim().toLowerCase().replace(/\s/g,'');
+  const text=l.my.replace(/[<>&]/g,c=>({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+  const ssml=`<speak version="1.0" xml:lang="my-MM"><voice name="${VOICE[l.gender]}"><prosody rate="${speed.toFixed(2)}" pitch="${sign(pitch)}" volume="${sign(vol)}">${text}</prosody></voice></speak>`;
+  if(clipsCache.has(ssml))return clipsCache.get(ssml);
+  let data;
+  if(!useSdk)try{
+    const r=await api(`https://${region}.tts.speech.microsoft.com/cognitiveservices/v1`,{method:'POST',
+      headers:{'Ocp-Apim-Subscription-Key':key,'Content-Type':'application/ssml+xml','X-Microsoft-OutputFormat':'riff-24khz-16bit-mono-pcm'},body:ssml});
+    data=await r.arrayBuffer();
+  }catch(e){if(/^4/.test(e.message))throw e;useSdk=true;say('အရန်နည်းလမ်းနဲ့ Azure ကို ချိတ်နေပါတယ်...')}
+  for(let i=0;!data;i++){
+    try{data=await sdkSpeak(ssml,key,region)}
+    catch(e){if(i>=2)throw e;say('Azure ကို ပြန်ချိတ်နေပါတယ်...');await wait(5000)}
+  }
+  const pcm=new Int16Array(data,44); clipsCache.set(ssml,pcm); return pcm;
+}
+
+$('tts').onclick=()=>run(3,async()=>{
+  if(!$('akey').value.trim()||!$('region').value.trim())throw new Error('Azure Key နဲ့ Region ထည့်ပါ');
+  resetAudio();
+  const v=$('video').duration, limit=Math.floor(Math.min(v||Infinity,lines.duration)*RATE);
+  const items=lines.filter(l=>l.my.trim()), base=STYLE[$('style').value][0], clips=[];
+  let cursor=0; const overlaps=[];
+  for(let i=0;i<items.length;i++){
+    const l=items[i];
+    say(`အသံထုတ်နေပါတယ် ${i+1}/${items.length}`,i/items.length);
+    let pcm=await speak(l,base);
+    const slot=Math.max(.5,(items[i+1]?.start??limit/RATE)-l.start), need=pcm.length/RATE/slot;
+    if(need>1.02)pcm=await speak(l,Math.min(2,base*need*1.03));
+    // မူရင်းအချိန်ထက် ၁.၅ စက္ကန့်ထက်ပို နောက်မကျစေ
+    const orig=Math.round(l.start*RATE);
+    let at=Math.min(Math.max(orig,cursor),orig+Math.round(1.5*RATE));
+    at=Math.max(0,Math.min(at,limit-pcm.length));
+    if(at<cursor-RATE/5)overlaps.push(stamp(l.start).slice(3,8));
+    clips.push({at,pcm}); cursor=Math.max(cursor,at+pcm.length);
+  }
+  const mix=new Int16Array(limit);
+  clips.forEach(c=>{for(let i=0;i<c.pcm.length&&c.at+i<limit;i++)mix[c.at+i]=Math.max(-32768,Math.min(32767,mix[c.at+i]+c.pcm[i]))});
+  wav=wavBlob(mix,RATE);
+  $('audio').src=URL.createObjectURL(wav); $('audio').hidden=false; $('save').disabled=false;
+  say('အသံထုတ်ပြီးပါပြီ'+(overlaps.length?`။ အသံထပ်နိုင်တဲ့ နေရာ ${overlaps.length} ခု: ${overlaps.slice(0,5).join(', ')}`:''));
+});
+
+$('save').onclick=()=>{if(wav){say('Audio ကို Download လုပ်နေပါပြီ',1,3);download(wav,'wav')}};
+</script>
+</body>
+</html>
